@@ -1,0 +1,24 @@
+[package]
+name = "mico-config"
+description = "Configuration, clip library and XDG paths of Mico the Micophone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+insta.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

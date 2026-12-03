@@ -1,0 +1,520 @@
+//! Settings (`config.toml`), the clip library (`library.toml`) and where files live.
+//!
+//! Only the daemon writes these files (atomically); the GUI and CLI change settings through
+//! the daemon. Files carry a version number and are migrated forward on load; a file written
+//! by a *newer* Mico is never overwritten.
+
+pub mod paths;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub use paths::Paths;
+
+/// Current version of `config.toml`.
+pub const CONFIG_VERSION: u32 = 1;
+/// Current version of `library.toml`.
+pub const LIBRARY_VERSION: u32 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cannot write {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path} is not valid: {message}")]
+    Parse { path: PathBuf, message: String },
+    #[error(
+        "{path} was written by a newer version of Mico (format {found}, this version understands up to {supported}); it will not be modified"
+    )]
+    TooNew {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
+}
+
+// ---------------------------------------------------------------- config.toml
+
+/// Which device to use: `"default"`, `"none"`, or a device name.
+pub type DeviceSetting = String;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub config_version: u32,
+    pub audio: AudioConfig,
+    pub mix: MixConfig,
+    pub clips: ClipsConfig,
+    pub hotkeys: HotkeysConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            config_version: CONFIG_VERSION,
+            audio: AudioConfig::default(),
+            mix: MixConfig::default(),
+            clips: ClipsConfig::default(),
+            hotkeys: HotkeysConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioConfig {
+    /// `auto`, `pipewire` or `pulse`.
+    pub backend: String,
+    /// Real microphone: `default`, `none` or a device name.
+    pub mic: DeviceSetting,
+    /// `mono-mix`, `left` or `right`.
+    pub mic_channel_mode: String,
+    /// `on-demand` or `always`.
+    pub mic_open: String,
+    /// Where you hear clips: `default`, `none` or a device name.
+    pub monitor: DeviceSetting,
+    /// Processing block in frames at 48 kHz.
+    pub latency_frames: u32,
+    /// Name other apps show for the virtual microphone.
+    pub virtual_mic_name: String,
+    /// Let the virtual microphone become the system default input.
+    pub make_default: bool,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            backend: "auto".into(),
+            mic: "default".into(),
+            mic_channel_mode: "mono-mix".into(),
+            mic_open: "on-demand".into(),
+            monitor: "default".into(),
+            latency_frames: 256,
+            virtual_mic_name: "Mico Mic".into(),
+            make_default: false,
+        }
+    }
+}
+
+/// Levels in dB; `-inf` means silent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixConfig {
+    pub mic_db: f32,
+    pub mic_muted: bool,
+    pub clips_to_mic_db: f32,
+    pub clips_to_monitor_db: f32,
+    pub clips_muted: bool,
+    pub mic_to_monitor_db: f32,
+    pub master_db: f32,
+    pub monitor_db: f32,
+    pub monitor_muted: bool,
+}
+
+impl Default for MixConfig {
+    fn default() -> Self {
+        Self {
+            mic_db: 0.0,
+            mic_muted: false,
+            clips_to_mic_db: -3.0,
+            clips_to_monitor_db: -6.0,
+            clips_muted: false,
+            mic_to_monitor_db: f32::NEG_INFINITY,
+            master_db: 0.0,
+            monitor_db: 0.0,
+            monitor_muted: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClipsConfig {
+    pub normalize: bool,
+    pub target_lufs: f64,
+    /// Simultaneous clips.
+    pub max_voices: usize,
+}
+
+impl Default for ClipsConfig {
+    fn default() -> Self {
+        Self {
+            normalize: true,
+            target_lufs: -18.0,
+            max_voices: 32,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HotkeysConfig {
+    /// `auto`, `portal`, `x11`, `evdev` or `off`.
+    pub backend: String,
+    pub stop_all: Option<String>,
+    pub mute_mic: Option<String>,
+}
+
+impl Default for HotkeysConfig {
+    fn default() -> Self {
+        Self {
+            backend: "auto".into(),
+            stop_all: None,
+            mute_mic: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- library.toml
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Library {
+    pub library_version: u32,
+    #[serde(rename = "clip")]
+    pub clips: Vec<ClipEntry>,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            library_version: LIBRARY_VERSION,
+            clips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEntry {
+    /// Stable id (ULID).
+    pub id: String,
+    pub name: String,
+    /// File name inside the clips directory (or an absolute path).
+    pub file: String,
+    #[serde(default)]
+    pub gain_db: f32,
+    /// `restart`, `overlap` or `toggle`.
+    #[serde(default = "default_retrigger")]
+    pub retrigger: String,
+    /// `both`, `mic` or `monitor`.
+    #[serde(default = "default_route")]
+    pub route: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+fn default_retrigger() -> String {
+    "restart".into()
+}
+
+fn default_route() -> String {
+    "both".into()
+}
+
+impl ClipEntry {
+    pub fn new(name: impl Into<String>, file: impl Into<String>) -> Self {
+        Self {
+            id: ulid::Ulid::generate().to_string(),
+            name: name.into(),
+            file: file.into(),
+            gain_db: 0.0,
+            retrigger: default_retrigger(),
+            route: default_route(),
+            hotkey: None,
+            color: None,
+        }
+    }
+}
+
+impl Library {
+    /// Finds a clip by id, exact name (case-insensitive) or unique name/id prefix.
+    pub fn find(&self, key: &str) -> Option<&ClipEntry> {
+        if let Some(c) = self.clips.iter().find(|c| c.id == key) {
+            return Some(c);
+        }
+        if let Some(c) = self.clips.iter().find(|c| c.name.eq_ignore_ascii_case(key)) {
+            return Some(c);
+        }
+        let lower = key.to_lowercase();
+        let mut it = self.clips.iter().filter(|c| {
+            c.name.to_lowercase().starts_with(&lower) || c.id.to_lowercase().starts_with(&lower)
+        });
+        let first = it.next()?;
+        if it.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
+    }
+
+    /// A name not used by any clip, derived from `base`.
+    pub fn unique_name(&self, base: &str) -> String {
+        let base = if base.trim().is_empty() {
+            "clip"
+        } else {
+            base.trim()
+        };
+        if !self.clips.iter().any(|c| c.name.eq_ignore_ascii_case(base)) {
+            return base.to_string();
+        }
+        (2..)
+            .map(|i| format!("{base} {i}"))
+            .find(|n| !self.clips.iter().any(|c| c.name.eq_ignore_ascii_case(n)))
+            .expect("infinite iterator")
+    }
+}
+
+// ---------------------------------------------------------------- loading & saving
+
+/// One migration step: rewrites a document of version N into version N + 1.
+type Step = fn(&mut toml::Table);
+
+/// Migrations of `config.toml`, index i upgrades version i to i + 1.
+/// Version 0 = files written before versioning (none were released; kept as the template).
+const CONFIG_STEPS: &[Step] = &[|_t| {}];
+const LIBRARY_STEPS: &[Step] = &[|_t| {}];
+
+fn migrate(
+    path: &Path,
+    table: &mut toml::Table,
+    key: &str,
+    current: u32,
+    steps: &[Step],
+) -> Result<bool, ConfigError> {
+    let found = match table.get(key) {
+        None => 0,
+        Some(v) => v
+            .as_integer()
+            .filter(|v| *v >= 0)
+            .ok_or_else(|| ConfigError::Parse {
+                path: path.to_owned(),
+                message: format!("`{key}` must be a non-negative integer"),
+            })? as u32,
+    };
+    if found > current {
+        return Err(ConfigError::TooNew {
+            path: path.to_owned(),
+            found,
+            supported: current,
+        });
+    }
+    for step in &steps[found as usize..current as usize] {
+        step(table);
+    }
+    table.insert(key.into(), toml::Value::Integer(current as i64));
+    Ok(found != current)
+}
+
+/// Result of loading a versioned file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded<T> {
+    pub value: T,
+    /// The file did not exist (defaults were used).
+    pub created: bool,
+    /// The file was migrated from an older version and should be saved.
+    pub migrated: bool,
+}
+
+fn load_versioned<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    key: &str,
+    current: u32,
+    steps: &[Step],
+) -> Result<Loaded<T>, ConfigError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Loaded {
+                value: T::default(),
+                created: true,
+                migrated: false,
+            });
+        }
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let parse_err = |message: String| ConfigError::Parse {
+        path: path.to_owned(),
+        message,
+    };
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| parse_err(e.to_string()))?;
+    let migrated = migrate(path, &mut table, key, current, steps)?;
+    let value = T::deserialize(table).map_err(|e| parse_err(e.to_string()))?;
+    Ok(Loaded {
+        value,
+        created: false,
+        migrated,
+    })
+}
+
+pub fn load_config(path: &Path) -> Result<Loaded<Config>, ConfigError> {
+    load_versioned(path, "config_version", CONFIG_VERSION, CONFIG_STEPS)
+}
+
+pub fn load_library(path: &Path) -> Result<Loaded<Library>, ConfigError> {
+    load_versioned(path, "library_version", LIBRARY_VERSION, LIBRARY_STEPS)
+}
+
+/// Serialises to TOML. `-inf` levels are written as `-inf`.
+pub fn to_toml<T: Serialize>(v: &T) -> String {
+    toml::to_string_pretty(v).expect("config types always serialise")
+}
+
+/// Writes `contents` atomically (temp file + fsync + rename), keeping a backup of the
+/// previous version as `<name>.bak` when `backup` is set.
+pub fn write_atomic(path: &Path, contents: &str, backup: bool) -> Result<(), ConfigError> {
+    use std::io::Write;
+    let werr = |source| ConfigError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(werr)?;
+    }
+    if backup && path.exists() {
+        let mut bak = path.as_os_str().to_owned();
+        bak.push(".bak");
+        std::fs::copy(path, PathBuf::from(bak)).map_err(werr)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let mut f = std::fs::File::create(&tmp).map_err(werr)?;
+    f.write_all(contents.as_bytes()).map_err(werr)?;
+    f.sync_all().map_err(werr)?;
+    std::fs::rename(&tmp, path).map_err(werr)
+}
+
+pub fn save_config(path: &Path, c: &Config) -> Result<(), ConfigError> {
+    write_atomic(path, &to_toml(c), false)
+}
+
+pub fn save_library(path: &Path, l: &Library) -> Result<(), ConfigError> {
+    write_atomic(path, &to_toml(l), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = load_config(&dir.path().join("config.toml")).unwrap();
+        assert!(l.created);
+        assert_eq!(l.value, Config::default());
+    }
+
+    #[test]
+    fn default_config_round_trips_including_neg_inf() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let c = Config::default();
+        save_config(&p, &c).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("mic_to_monitor_db = -inf"), "{text}");
+        let back = load_config(&p).unwrap();
+        assert_eq!(back.value, c);
+        assert!(!back.migrated && !back.created);
+    }
+
+    #[test]
+    fn default_config_snapshot() {
+        insta::assert_snapshot!(to_toml(&Config::default()));
+    }
+
+    #[test]
+    fn partial_files_fill_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, "config_version = 1\n[audio]\nmic = \"alsa_input.x\"\n").unwrap();
+        let c = load_config(&p).unwrap().value;
+        assert_eq!(c.audio.mic, "alsa_input.x");
+        assert_eq!(c.audio.monitor, "default");
+        assert_eq!(c.mix, MixConfig::default());
+    }
+
+    #[test]
+    fn unversioned_file_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, "[mix]\nmaster_db = -3.0\n").unwrap();
+        let l = load_config(&p).unwrap();
+        assert!(l.migrated);
+        assert_eq!(l.value.config_version, CONFIG_VERSION);
+        assert_eq!(l.value.mix.master_db, -3.0);
+    }
+
+    #[test]
+    fn newer_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, "config_version = 99\n").unwrap();
+        assert!(matches!(
+            load_config(&p),
+            Err(ConfigError::TooNew { found: 99, .. })
+        ));
+    }
+
+    #[test]
+    fn typos_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, "config_version = 1\n[audio]\nmicc = \"x\"\n").unwrap();
+        let e = load_config(&p).unwrap_err().to_string();
+        assert!(e.contains("micc"), "{e}");
+    }
+
+    #[test]
+    fn library_round_trip_and_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("library.toml");
+        let mut lib = Library::default();
+        let mut a = ClipEntry::new("Airhorn", "airhorn.wav");
+        a.hotkey = Some("Ctrl+Alt+1".into());
+        lib.clips.push(a.clone());
+        lib.clips.push(ClipEntry::new("Applause", "applause.ogg"));
+        lib.clips.push(ClipEntry::new("Bruh", "bruh.mp3"));
+        save_library(&p, &lib).unwrap();
+        let back = load_library(&p).unwrap().value;
+        assert_eq!(back, lib);
+        assert_eq!(back.find("airhorn").unwrap().id, a.id);
+        assert_eq!(back.find(&a.id).unwrap().name, "Airhorn");
+        assert_eq!(back.find("br").unwrap().name, "Bruh");
+        assert!(back.find("a").is_none(), "ambiguous prefix");
+        assert!(back.find("zzz").is_none());
+        assert_eq!(back.unique_name("bruh"), "bruh 2");
+        assert_eq!(back.unique_name("new"), "new");
+        assert_eq!(back.unique_name("  "), "clip");
+    }
+
+    #[test]
+    fn atomic_write_keeps_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.toml");
+        write_atomic(&p, "a = 1\n", true).unwrap();
+        write_atomic(&p, "a = 2\n", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a = 2\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("x.toml.bak")).unwrap(),
+            "a = 1\n"
+        );
+        // no temp files left behind
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}

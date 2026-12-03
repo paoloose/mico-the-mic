@@ -1,0 +1,643 @@
+//! The protocol between `micod` and its clients (`mico` CLI, `mico-gui`, scripts).
+//!
+//! Transport: a Unix stream socket at `$XDG_RUNTIME_DIR/mico/micod.sock`. Every message is
+//! one JSON object on one line:
+//!
+//! ```text
+//! → {"v":1,"id":1,"req":{"type":"hello","proto":{"major":1,"minor":0},"client":"mico-cli/0.1.0"}}
+//! ← {"v":1,"id":1,"ok":{"type":"welcome","proto":{"major":1,"minor":0},"daemon":"0.1.0","backend":"pipewire"}}
+//! → {"v":1,"id":2,"req":{"type":"play","clip":"airhorn"}}
+//! ← {"v":1,"id":2,"err":{"code":"clip_not_found","message":"no clip named 'airhorn'"}}
+//! ← {"v":1,"ev":{"type":"meters", ...}}
+//! ```
+//!
+//! Compatibility: adding fields or variants bumps `minor`; clients ignore unknown fields and
+//! unknown event types. A different `major` is refused during `hello`.
+
+pub mod client;
+
+use serde::{Deserialize, Serialize};
+
+pub use client::{Client, ClientError};
+
+/// Envelope version (`"v"`).
+pub const ENVELOPE_VERSION: u32 = 1;
+/// Protocol version spoken by this crate.
+pub const PROTO: Proto = Proto { major: 1, minor: 0 };
+/// Longest accepted line.
+pub const MAX_LINE: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proto {
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// Mixer level controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// Your microphone.
+    Mic,
+    /// Clips sent to the call.
+    ClipsToMic,
+    /// Clips in your headphones.
+    ClipsToMonitor,
+    /// Your own voice in your headphones.
+    MicToMonitor,
+    /// Final level of the virtual microphone.
+    Master,
+    /// Final level of your headphones.
+    Monitor,
+}
+
+impl Target {
+    pub const ALL: [Target; 6] = [
+        Target::Mic,
+        Target::ClipsToMic,
+        Target::ClipsToMonitor,
+        Target::MicToMonitor,
+        Target::Master,
+        Target::Monitor,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Target::Mic => "mic",
+            Target::ClipsToMic => "clips_to_mic",
+            Target::ClipsToMonitor => "clips_to_monitor",
+            Target::MicToMonitor => "mic_to_monitor",
+            Target::Master => "master",
+            Target::Monitor => "monitor",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Target> {
+        let s = s.replace('-', "_").to_lowercase();
+        Target::ALL
+            .into_iter()
+            .find(|t| t.key() == s)
+            .or(match s.as_str() {
+                "clips" => Some(Target::ClipsToMic),
+                "out" | "output" => Some(Target::Master),
+                _ => None,
+            })
+    }
+}
+
+/// Mute switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuteTarget {
+    Mic,
+    Clips,
+    Monitor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    On,
+    Off,
+    Toggle,
+}
+
+/// Where a clip is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteName {
+    Both,
+    Mic,
+    Monitor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetriggerName {
+    Restart,
+    Overlap,
+    Toggle,
+}
+
+/// Event streams a client can subscribe to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// Level meters, about 30 times per second.
+    Meters,
+    /// Mixer state, devices and library changes.
+    State,
+    /// Clip start/stop.
+    Voices,
+}
+
+/// Fields of a clip that can be changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrigger: Option<RetriggerName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteName>,
+    /// `Some(None)` clears the hotkey.
+    #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub hotkey: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub color: Option<Option<String>>,
+}
+
+mod double_option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Option<String>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(inner) => inner.serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<String>>, D::Error> {
+        Ok(Some(Option::deserialize(d)?))
+    }
+}
+
+/// Client → daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Hello {
+        proto: Proto,
+        client: String,
+    },
+    Status,
+    Subscribe {
+        topics: Vec<Topic>,
+    },
+    ListClips,
+    /// Copies the file into the library.
+    ImportClip {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    UpdateClip {
+        clip: String,
+        patch: ClipPatch,
+    },
+    RemoveClip {
+        clip: String,
+    },
+    /// `clip` is an id, a name or a unique prefix.
+    Play {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<RouteName>,
+    },
+    Stop {
+        clip: String,
+    },
+    StopAll,
+    SetLevel {
+        target: Target,
+        db: f32,
+    },
+    SetMute {
+        target: MuteTarget,
+        state: Switch,
+    },
+    ListDevices,
+    /// `device` is `default`, `none` or a device name.
+    SetMic {
+        device: String,
+    },
+    SetMonitor {
+        device: String,
+    },
+    Doctor,
+    Shutdown,
+}
+
+/// Error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    BadRequest,
+    ProtocolMismatch,
+    ClipNotFound,
+    ImportFailed,
+    DeviceNotFound,
+    Busy,
+    Internal,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+/// A level control's state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub target: Target,
+    /// dB; `null` in JSON for silence (-inf).
+    #[serde(with = "db_or_null")]
+    pub db: f32,
+}
+
+mod db_or_null {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        if v.is_finite() {
+            s.serialize_f32(*v)
+        } else {
+            s.serialize_none()
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        Ok(Option::<f32>::deserialize(d)?.unwrap_or(f32::NEG_INFINITY))
+    }
+}
+
+/// A device as reported by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub name: String,
+    pub description: String,
+    /// `source` or `sink`.
+    pub class: String,
+    pub api: String,
+    pub is_default: bool,
+}
+
+impl Device {
+    pub fn is_bluetooth(&self) -> bool {
+        self.api.starts_with("bluez") || self.name.starts_with("bluez_")
+    }
+}
+
+/// A clip in the library.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipInfo {
+    pub id: String,
+    pub name: String,
+    pub file: String,
+    pub gain_db: f32,
+    pub retrigger: RetriggerName,
+    pub route: RouteName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub duration_secs: f64,
+    /// Whether the audio is loaded and playable.
+    pub loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub playing: bool,
+}
+
+/// Overall daemon state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub daemon_version: String,
+    pub backend: String,
+    pub server: String,
+    /// Name other apps show.
+    pub virtual_mic: String,
+    pub virtual_mic_node: String,
+    /// The real microphone in use (None = none available).
+    pub mic: Option<Device>,
+    /// The monitor output in use.
+    pub monitor: Option<Device>,
+    pub mic_muted: bool,
+    pub clips_muted: bool,
+    pub monitor_muted: bool,
+    pub levels: Vec<Level>,
+    /// Applications currently recording the virtual mic.
+    pub consumers: u32,
+    pub latency_ms: f32,
+    pub playing: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Status {
+    pub fn level(&self, t: Target) -> f32 {
+        self.levels
+            .iter()
+            .find(|l| l.target == t)
+            .map_or(0.0, |l| l.db)
+    }
+}
+
+/// Peak/RMS readings in dBFS (`null` = silence).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct MeterPair {
+    #[serde(with = "db_or_null")]
+    pub peak: f32,
+    #[serde(with = "db_or_null")]
+    pub rms: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Meters {
+    pub mic: MeterPair,
+    pub clips: MeterPair,
+    pub output: MeterPair,
+    pub monitor: MeterPair,
+    pub limiter_gr_db: f32,
+}
+
+/// Daemon → client replies.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Welcome {
+        proto: Proto,
+        daemon: String,
+        backend: String,
+    },
+    Ok,
+    Status(Status),
+    Clips {
+        clips: Vec<ClipInfo>,
+    },
+    Clip(ClipInfo),
+    Devices {
+        devices: Vec<Device>,
+    },
+    Doctor {
+        report: serde_json::Value,
+    },
+}
+
+/// Daemon → client notifications.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Meters(Meters),
+    Status(Status),
+    Clips {
+        clips: Vec<ClipInfo>,
+    },
+    Devices {
+        devices: Vec<Device>,
+    },
+    ClipStarted {
+        clip: String,
+    },
+    ClipEnded {
+        clip: String,
+    },
+    ImportFailed {
+        path: String,
+        error: String,
+    },
+    /// Any event type this client does not know about.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A client → daemon line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestEnvelope {
+    pub v: u32,
+    pub id: u64,
+    pub req: Request,
+}
+
+/// A daemon → client line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerEnvelope {
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<Response>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub err: Option<ErrorBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ev: Option<Event>,
+}
+
+impl ServerEnvelope {
+    pub fn ok(id: u64, r: Response) -> Self {
+        Self {
+            v: ENVELOPE_VERSION,
+            id: Some(id),
+            ok: Some(r),
+            err: None,
+            ev: None,
+        }
+    }
+
+    pub fn err(id: u64, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            v: ENVELOPE_VERSION,
+            id: Some(id),
+            ok: None,
+            err: Some(ErrorBody {
+                code,
+                message: message.into(),
+            }),
+            ev: None,
+        }
+    }
+
+    pub fn event(e: Event) -> Self {
+        Self {
+            v: ENVELOPE_VERSION,
+            id: None,
+            ok: None,
+            err: None,
+            ev: Some(e),
+        }
+    }
+}
+
+/// Encodes one message as a JSON line (with trailing `\n`).
+pub fn encode<T: Serialize>(msg: &T) -> String {
+    let mut s = serde_json::to_string(msg).expect("protocol types always serialise");
+    s.push('\n');
+    s
+}
+
+/// Decodes one line.
+pub fn decode<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, serde_json::Error> {
+    serde_json::from_str(line.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip_req(r: Request) {
+        let env = RequestEnvelope {
+            v: 1,
+            id: 7,
+            req: r,
+        };
+        let line = encode(&env);
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+        let back: RequestEnvelope = decode(&line).unwrap();
+        assert_eq!(back, env);
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        roundtrip_req(Request::Hello {
+            proto: PROTO,
+            client: "t".into(),
+        });
+        roundtrip_req(Request::Play {
+            clip: "airhorn".into(),
+            gain_db: Some(-3.0),
+            route: Some(RouteName::Mic),
+        });
+        roundtrip_req(Request::Play {
+            clip: "x".into(),
+            gain_db: None,
+            route: None,
+        });
+        roundtrip_req(Request::SetMute {
+            target: MuteTarget::Mic,
+            state: Switch::Toggle,
+        });
+        roundtrip_req(Request::UpdateClip {
+            clip: "a".into(),
+            patch: ClipPatch {
+                hotkey: Some(None),
+                gain_db: Some(2.0),
+                ..Default::default()
+            },
+        });
+        roundtrip_req(Request::ImportClip {
+            path: "/x.wav".into(),
+            name: None,
+        });
+        roundtrip_req(Request::Subscribe {
+            topics: vec![Topic::Meters, Topic::State],
+        });
+    }
+
+    #[test]
+    fn wire_format_is_stable() {
+        let lines = [
+            encode(&RequestEnvelope {
+                v: 1,
+                id: 1,
+                req: Request::Hello {
+                    proto: PROTO,
+                    client: "mico-cli/0.1.0".into(),
+                },
+            }),
+            encode(&RequestEnvelope {
+                v: 1,
+                id: 2,
+                req: Request::Play {
+                    clip: "airhorn".into(),
+                    gain_db: None,
+                    route: None,
+                },
+            }),
+            encode(&RequestEnvelope {
+                v: 1,
+                id: 3,
+                req: Request::SetLevel {
+                    target: Target::ClipsToMic,
+                    db: -6.0,
+                },
+            }),
+            encode(&RequestEnvelope {
+                v: 1,
+                id: 4,
+                req: Request::UpdateClip {
+                    clip: "a".into(),
+                    patch: ClipPatch {
+                        hotkey: Some(None),
+                        ..Default::default()
+                    },
+                },
+            }),
+            encode(&ServerEnvelope::err(
+                2,
+                ErrorCode::ClipNotFound,
+                "no clip named 'airhorn'",
+            )),
+            encode(&ServerEnvelope::ok(3, Response::Ok)),
+            encode(&ServerEnvelope::event(Event::Meters(Meters {
+                mic: MeterPair {
+                    peak: -12.0,
+                    rms: f32::NEG_INFINITY,
+                },
+                ..Default::default()
+            }))),
+        ];
+        insta::assert_snapshot!(lines.concat());
+    }
+
+    #[test]
+    fn hotkey_patch_distinguishes_clear_from_unchanged() {
+        let clear: ClipPatch = decode(r#"{"hotkey":null}"#).unwrap();
+        assert_eq!(clear.hotkey, Some(None));
+        let unchanged: ClipPatch = decode(r#"{}"#).unwrap();
+        assert_eq!(unchanged.hotkey, None);
+        let set: ClipPatch = decode(r#"{"hotkey":"Ctrl+1"}"#).unwrap();
+        assert_eq!(set.hotkey, Some(Some("Ctrl+1".into())));
+    }
+
+    #[test]
+    fn unknown_events_and_fields_are_tolerated() {
+        let e: ServerEnvelope =
+            decode(r#"{"v":1,"ev":{"type":"from_the_future","x":1},"extra":true}"#).unwrap();
+        assert_eq!(e.ev, Some(Event::Unknown));
+        let c: ErrorBody = decode(r#"{"code":"new_code","message":"m"}"#).unwrap();
+        assert_eq!(c.code, ErrorCode::Unknown);
+    }
+
+    #[test]
+    fn silence_levels_are_null_in_json() {
+        let l = Level {
+            target: Target::MicToMonitor,
+            db: f32::NEG_INFINITY,
+        };
+        let s = serde_json::to_string(&l).unwrap();
+        assert_eq!(s, r#"{"target":"mic_to_monitor","db":null}"#);
+        let back: Level = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.db, f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn target_names_parse() {
+        assert_eq!(
+            Target::parse("clips-to-monitor"),
+            Some(Target::ClipsToMonitor)
+        );
+        assert_eq!(Target::parse("MIC"), Some(Target::Mic));
+        assert_eq!(Target::parse("clips"), Some(Target::ClipsToMic));
+        assert_eq!(Target::parse("nope"), None);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn decoding_arbitrary_text_never_panics(s in ".{0,200}") {
+            let _ = decode::<RequestEnvelope>(&s);
+            let _ = decode::<ServerEnvelope>(&s);
+        }
+    }
+}
