@@ -1,0 +1,26 @@
+[package]
+name = "mico-clip"
+description = "Clip import for Mico the Micophone: decode, resample to 48 kHz, loudness-normalise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+mico-core.workspace = true
+symphonia = { workspace = true, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "adpcm"] }
+rubato.workspace = true
+ebur128.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
+tempfile.workspace = true
+approx.workspace = true
+
+[lints]
+workspace = true
