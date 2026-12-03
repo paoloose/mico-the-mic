@@ -18,7 +18,7 @@ pub mod client;
 
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, SharedClient, Welcome};
 
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;

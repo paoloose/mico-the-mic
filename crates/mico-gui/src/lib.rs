@@ -1,0 +1,8 @@
+//! The Mico desktop window (egui). The binary is `mico-gui`; the library exists so the UI can
+//! be tested with a mock daemon connection.
+
+pub mod app;
+pub mod link;
+
+pub use app::MicoApp;
+pub use link::{DaemonLink, Incoming, LinkState, SocketLink};

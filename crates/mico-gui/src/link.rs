@@ -1,0 +1,240 @@
+//! Connection to the daemon, behind a trait so the UI can be tested with a mock.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use mico_config::Paths;
+use mico_ipc::{Client, ClientError, Event, Request, Response, SharedClient, Topic};
+
+const CLIENT: &str = concat!("mico-gui/", env!("CARGO_PKG_VERSION"));
+
+/// Connection state shown in the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkState {
+    Connecting,
+    Connected { backend: String },
+    Disconnected(String),
+}
+
+/// Something that happened on the connection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incoming {
+    Event(Event),
+    Reply(Response),
+    Error(String),
+}
+
+/// What the UI needs from a daemon connection.
+pub trait DaemonLink {
+    /// Fire-and-forget request; the reply arrives through [`DaemonLink::poll`].
+    fn send(&mut self, req: Request);
+    /// Everything received since the last call (also drives reconnection).
+    fn poll(&mut self) -> Vec<Incoming>;
+    fn state(&self) -> LinkState;
+}
+
+type Pending = mpsc::Receiver<Result<Response, ClientError>>;
+
+/// The real connection over the Unix socket, with automatic reconnect and daemon start.
+pub struct SocketLink {
+    socket: PathBuf,
+    client: Option<SharedClient>,
+    events: Option<mpsc::Receiver<Event>>,
+    pending: Vec<Pending>,
+    state: LinkState,
+    next_attempt: Instant,
+    tried_start: bool,
+}
+
+impl std::fmt::Debug for SocketLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketLink")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SocketLink {
+    fn default() -> Self {
+        Self::new(Paths::from_env().socket())
+    }
+}
+
+impl SocketLink {
+    pub fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            client: None,
+            events: None,
+            pending: Vec::new(),
+            state: LinkState::Connecting,
+            next_attempt: Instant::now(),
+            tried_start: false,
+        }
+    }
+
+    fn try_connect(&mut self) -> Vec<Incoming> {
+        match Client::connect(&self.socket, CLIENT) {
+            Ok(c) => {
+                let backend = c.welcome().backend.clone();
+                let (client, events) = c.into_shared();
+                if let Ok(rx) = client.send(Request::Subscribe {
+                    topics: vec![Topic::State, Topic::Meters, Topic::Voices],
+                }) {
+                    self.pending.push(rx);
+                }
+                self.client = Some(client);
+                self.events = Some(events);
+                self.state = LinkState::Connected { backend };
+                Vec::new()
+            }
+            Err(ClientError::NotRunning(_)) if !self.tried_start => {
+                self.tried_start = true;
+                start_daemon();
+                self.state = LinkState::Connecting;
+                self.next_attempt = Instant::now() + Duration::from_millis(300);
+                Vec::new()
+            }
+            Err(e) => {
+                self.state = LinkState::Disconnected(e.to_string());
+                self.next_attempt = Instant::now() + Duration::from_secs(1);
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl DaemonLink for SocketLink {
+    fn send(&mut self, req: Request) {
+        match &self.client {
+            Some(c) => match c.send(req) {
+                Ok(rx) => self.pending.push(rx),
+                Err(_) => self.client = None,
+            },
+            None => {}
+        }
+    }
+
+    fn poll(&mut self) -> Vec<Incoming> {
+        let mut out = Vec::new();
+        if self.client.as_ref().is_some_and(|c| !c.is_alive()) {
+            self.client = None;
+            self.events = None;
+            self.state = LinkState::Disconnected("connection to the Mico daemon lost".into());
+            self.next_attempt = Instant::now() + Duration::from_millis(500);
+            self.tried_start = false;
+        }
+        if self.client.is_none() && Instant::now() >= self.next_attempt {
+            out.extend(self.try_connect());
+        }
+        if let Some(ev) = &self.events {
+            while let Ok(e) = ev.try_recv() {
+                out.push(Incoming::Event(e));
+            }
+        }
+        self.pending.retain(|rx| match rx.try_recv() {
+            Ok(Ok(r)) => {
+                out.push(Incoming::Reply(r));
+                false
+            }
+            Ok(Err(e)) => {
+                out.push(Incoming::Error(e.to_string()));
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        out
+    }
+
+    fn state(&self) -> LinkState {
+        self.state.clone()
+    }
+}
+
+/// Starts the daemon: via its systemd user unit when installed, otherwise directly.
+pub fn start_daemon() {
+    let unit = std::process::Command::new("systemctl")
+        .args(["--user", "start", "mico.service"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if unit {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let micod = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("micod")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("micod"));
+    let _ = std::process::Command::new(micod)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+}
+
+/// Opens a native file chooser through zenity/kdialog/qarma when available.
+/// Returns None when no chooser exists (the window then explains drag and drop).
+pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
+    let filters = "*.wav *.mp3 *.ogg *.oga *.flac *.WAV *.MP3 *.OGG *.FLAC";
+    let tries: [(&str, Vec<String>); 3] = [
+        (
+            "zenity",
+            vec![
+                "--file-selection".into(),
+                "--multiple".into(),
+                "--separator=\n".into(),
+                "--title=Add clips".into(),
+                format!("--file-filter=Audio | {filters}"),
+            ],
+        ),
+        (
+            "qarma",
+            vec![
+                "--file-selection".into(),
+                "--multiple".into(),
+                "--separator=\n".into(),
+            ],
+        ),
+        (
+            "kdialog",
+            vec![
+                "--getopenfilename".into(),
+                ".".into(),
+                format!("Audio ({filters})"),
+                "--multiple".into(),
+                "--separate-output".into(),
+            ],
+        ),
+    ];
+    for (prog, args) in tries {
+        match std::process::Command::new(prog).args(&args).output() {
+            Ok(o) => {
+                let files = String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                return Some(files);
+            }
+            Err(_) => continue,
+        }
+    }
+    None
+}
+
+/// Whether a dropped file looks like audio.
+pub fn is_audio(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "wav" | "mp3" | "ogg" | "oga" | "flac"
+        )
+    })
+}
