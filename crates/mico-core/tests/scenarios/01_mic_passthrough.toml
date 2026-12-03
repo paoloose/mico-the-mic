@@ -1,0 +1,3 @@
+description = "Microphone alone passes to the virtual mic (delayed by the limiter lookahead); monitor stays silent."
+frames = 9600
+mic = { kind = "sine", freq = 440.0, db = -12.0 }

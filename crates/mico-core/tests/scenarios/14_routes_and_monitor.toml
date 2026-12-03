@@ -1,0 +1,18 @@
+description = "Clips routed to both, monitor-only and mic-only; dry mic in the monitor at -6 dB."
+frames = 9600
+mic = { kind = "sine", freq = 200.0, db = -18.0 }
+clips.both = { kind = "sine", freq = 1000.0, db = -12.0, frames = 3000 }
+clips.mon = { kind = "sine", freq = 2000.0, db = -12.0, frames = 3000 }
+clips.mic = { kind = "sine", freq = 4000.0, db = -12.0, frames = 3000 }
+[[events]]
+at = 0
+gain = { target = "mic_to_monitor", db = -6.0 }
+[[events]]
+at = 0
+play = { clip = "both", key = 1, route = "both" }
+[[events]]
+at = 3000
+play = { clip = "mon", key = 2, route = "monitor" }
+[[events]]
+at = 6000
+play = { clip = "mic", key = 3, route = "mic" }

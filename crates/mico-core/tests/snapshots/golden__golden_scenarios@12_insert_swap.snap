@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: "An effect inserted, swapped and removed on the mic crossfades each time."
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -6.0  -10.5  |   -6.0  -10.5  |   -inf   -inf  |   -inf   -inf  |
+  50ms   |   -6.0  -13.1  |   -6.0  -13.1  |   -inf   -inf  |   -inf   -inf  |
+ 100ms   |   -7.6  -19.4  |   -7.6  -19.4  |   -inf   -inf  |   -inf   -inf  |
+ 150ms   |   -6.0   -9.3  |   -6.0   -9.3  |   -inf   -inf  |   -inf   -inf  |

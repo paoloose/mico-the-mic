@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: A clip mixed on top of a quiet voice; monitor hears only the clip.
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -7.6  -14.4  |   -7.6  -14.4  |   -9.0  -14.6  |   -9.0  -14.6  |
+  50ms   |   -7.6  -12.0  |   -7.6  -12.0  |   -9.0  -12.0  |   -9.0  -12.0  |
+ 100ms   |   -7.6  -15.3  |   -7.6  -15.3  |   -9.0  -15.5  |   -9.0  -15.5  |
+ 150ms   |  -24.0  -28.9  |  -24.0  -28.9  |   -inf   -inf  |   -inf   -inf  |

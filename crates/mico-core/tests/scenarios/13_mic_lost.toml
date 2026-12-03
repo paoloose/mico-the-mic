@@ -1,0 +1,9 @@
+description = "The microphone disappears and comes back: the mic fades out and in."
+frames = 9600
+mic = { kind = "sine", freq = 440.0, db = -6.0 }
+[[events]]
+at = 3000
+mic_present = false
+[[events]]
+at = 6000
+mic_present = true

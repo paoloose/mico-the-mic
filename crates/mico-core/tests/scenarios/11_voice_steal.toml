@@ -1,0 +1,16 @@
+description = "With 2 voices max, a third clip steals the oldest one (2 ms fade)."
+frames = 9600
+max_voices = 2
+reserve_voices = 2
+clips.a = { kind = "sine", freq = 300.0, db = -18.0 }
+clips.b = { kind = "sine", freq = 600.0, db = -18.0 }
+clips.c = { kind = "sine", freq = 1200.0, db = -18.0 }
+[[events]]
+at = 0
+play = { clip = "a", key = 1 }
+[[events]]
+at = 1000
+play = { clip = "b", key = 2 }
+[[events]]
+at = 2000
+play = { clip = "c", key = 3 }

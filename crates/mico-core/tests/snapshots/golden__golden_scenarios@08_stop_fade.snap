@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: Stop fades a clip out over 10 ms instead of clicking.
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -6.0   -9.2  |   -6.0   -9.2  |   -6.0   -9.2  |   -6.0   -9.2  |
+  50ms   |   -6.0  -10.1  |   -6.0  -10.1  |   -6.0  -10.1  |   -6.0  -10.1  |
+ 100ms   |   -inf   -inf  |   -inf   -inf  |   -inf   -inf  |   -inf   -inf  |
+ 150ms   |   -inf   -inf  |   -inf   -inf  |   -inf   -inf  |   -inf   -inf  |

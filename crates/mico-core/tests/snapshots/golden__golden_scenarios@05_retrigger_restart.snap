@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: Triggering a playing pad again restarts it (old instance fades out in 10 ms).
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |  -12.0  -15.1  |  -12.0  -15.1  |  -12.0  -15.1  |  -12.0  -15.1  |
+  50ms   |   -9.1  -14.7  |   -9.1  -14.7  |   -9.1  -14.7  |   -9.1  -14.7  |
+ 100ms   |  -12.0  -15.0  |  -12.0  -15.0  |  -12.0  -15.0  |  -12.0  -15.0  |
+ 150ms   |  -12.0  -16.1  |  -12.0  -16.1  |  -12.0  -16.1  |  -12.0  -16.1  |

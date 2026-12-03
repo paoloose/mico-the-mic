@@ -1,0 +1,9 @@
+description = "Muting and unmuting the mic ramps over 10 ms."
+frames = 9600
+mic = { kind = "sine", freq = 440.0, db = -6.0 }
+[[events]]
+at = 2400
+mute = { target = "mic_in", muted = true }
+[[events]]
+at = 6000
+mute = { target = "mic_in", muted = false }

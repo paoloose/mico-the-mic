@@ -1,0 +1,7 @@
+description = "Loud mic plus full-scale noise clip: the limiter holds the -1 dBFS ceiling smoothly."
+frames = 9600
+mic = { kind = "dc", value = 0.9 }
+clips.blast = { kind = "noise", seed = 7, db = 0.0, frames = 4000 }
+[[events]]
+at = 2000
+play = { clip = "blast", key = 1 }

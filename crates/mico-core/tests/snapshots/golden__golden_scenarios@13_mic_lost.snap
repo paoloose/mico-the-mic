@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: "The microphone disappears and comes back: the mic fades out and in."
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -6.0   -9.1  |   -6.0   -9.1  |   -inf   -inf  |   -inf   -inf  |
+  50ms   |   -6.0  -13.7  |   -6.0  -13.7  |   -inf   -inf  |   -inf   -inf  |
+ 100ms   |   -6.0  -13.7  |   -6.0  -13.7  |   -inf   -inf  |   -inf   -inf  |
+ 150ms   |   -6.0   -9.0  |   -6.0   -9.0  |   -inf   -inf  |   -inf   -inf  |

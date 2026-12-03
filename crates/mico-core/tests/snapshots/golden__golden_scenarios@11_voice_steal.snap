@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: "With 2 voices max, a third clip steals the oldest one (2 ms fade)."
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |  -10.5  -19.1  |  -10.5  -19.1  |  -10.5  -19.1  |  -10.5  -19.1  |
+  50ms   |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |
+ 100ms   |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |
+ 150ms   |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |  -13.1  -18.0  |

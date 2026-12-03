@@ -1,0 +1,9 @@
+description = "Triggering a playing pad again restarts it (old instance fades out in 10 ms)."
+frames = 9600
+clips.a = { kind = "sine", freq = 500.0, db = -12.0, frames = 6000 }
+[[events]]
+at = 0
+play = { clip = "a", key = 1, retrigger = "restart" }
+[[events]]
+at = 3000
+play = { clip = "a", key = 1, retrigger = "restart" }

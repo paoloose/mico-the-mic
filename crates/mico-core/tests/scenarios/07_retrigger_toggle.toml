@@ -1,0 +1,9 @@
+description = "Toggle retrigger: first press starts, second press stops."
+frames = 9600
+clips.loop = { kind = "sine", freq = 700.0, db = -12.0 }
+[[events]]
+at = 0
+play = { clip = "loop", key = 1, retrigger = "toggle" }
+[[events]]
+at = 4000
+play = { clip = "loop", key = 1, retrigger = "toggle" }

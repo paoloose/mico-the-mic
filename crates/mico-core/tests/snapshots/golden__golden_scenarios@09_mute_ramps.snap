@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: Muting and unmuting the mic ramps over 10 ms.
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -6.0   -9.1  |   -6.0   -9.1  |   -inf   -inf  |   -inf   -inf  |
+  50ms   |   -6.0  -19.3  |   -6.0  -19.3  |   -inf   -inf  |   -inf   -inf  |
+ 100ms   |   -6.0  -13.7  |   -6.0  -13.7  |   -inf   -inf  |   -inf   -inf  |
+ 150ms   |   -6.0   -9.0  |   -6.0   -9.0  |   -inf   -inf  |   -inf   -inf  |

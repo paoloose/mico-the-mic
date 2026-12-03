@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: "Clips routed to both, monitor-only and mic-only; dry mic in the monitor at -6 dB."
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |   -8.5  -14.2  |   -8.5  -14.2  |  -10.1  -14.9  |  -10.1  -14.9  |
+  50ms   |   -8.5  -17.7  |   -8.5  -17.7  |  -10.1  -14.7  |  -10.1  -14.7  |
+ 100ms   |   -8.5  -16.4  |   -8.5  -16.4  |  -10.1  -17.3  |  -10.1  -17.3  |
+ 150ms   |   -8.5  -14.9  |   -8.5  -14.9  |  -24.0  -27.0  |  -24.0  -27.0  |

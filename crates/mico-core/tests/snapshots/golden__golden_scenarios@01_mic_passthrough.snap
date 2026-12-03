@@ -1,0 +1,9 @@
+---
+source: crates/mico-core/tests/golden.rs
+description: Microphone alone passes to the virtual mic (delayed by the limiter lookahead); monitor stays silent.
+---
+segment  | mic L peak/rms | mic R peak/rms | mon L peak/rms | mon R peak/rms
+   0ms   |  -12.0  -15.1  |  -12.0  -15.1  |   -inf   -inf  |   -inf   -inf  |
+  50ms   |  -12.0  -15.0  |  -12.0  -15.0  |   -inf   -inf  |   -inf   -inf  |
+ 100ms   |  -12.0  -15.0  |  -12.0  -15.0  |   -inf   -inf  |   -inf   -inf  |
+ 150ms   |  -12.0  -15.0  |  -12.0  -15.0  |   -inf   -inf  |   -inf   -inf  |

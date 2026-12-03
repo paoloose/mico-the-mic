@@ -1,0 +1,16 @@
+description = "Ramped level changes on master, clip and monitor gains."
+frames = 9600
+mic = { kind = "sine", freq = 330.0, db = -12.0 }
+clips.a = { kind = "sine", freq = 2000.0, db = -6.0 }
+[[events]]
+at = 0
+play = { clip = "a", key = 1 }
+[[events]]
+at = 1000
+gain = { target = "master", db = -12.0, ramp_ms = 50.0 }
+[[events]]
+at = 4000
+gain = { target = "clips_to_mic", db = -20.0, ramp_ms = 20.0 }
+[[events]]
+at = 6000
+gain = { target = "monitor_master", db = -6.0, ramp_ms = 0.0 }

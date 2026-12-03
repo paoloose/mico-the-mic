@@ -1,0 +1,9 @@
+description = "Stop fades a clip out over 10 ms instead of clicking."
+frames = 9600
+clips.a = { kind = "sine", freq = 250.0, db = -6.0 }
+[[events]]
+at = 0
+play = { clip = "a", key = 1 }
+[[events]]
+at = 4000
+stop = { key = 1 }

@@ -1,0 +1,7 @@
+description = "A clip mixed on top of a quiet voice; monitor hears only the clip."
+frames = 9600
+mic = { kind = "noise", seed = 1, db = -24.0 }
+clips.tone = { kind = "sine", freq = 3000.0, db = -6.0, frames = 4800 }
+[[events]]
+at = 1000
+play = { clip = "tone", key = 1, gain_db = -3.0 }

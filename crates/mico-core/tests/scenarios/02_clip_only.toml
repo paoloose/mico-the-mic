@@ -1,0 +1,6 @@
+description = "No microphone; one clip plays to both the virtual mic and the monitor."
+frames = 9600
+clips.beep = { kind = "sine", freq = 1000.0, db = -6.0, frames = 4800 }
+[[events]]
+at = 480
+play = { clip = "beep", key = 1 }
