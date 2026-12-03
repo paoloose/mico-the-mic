@@ -1,0 +1,520 @@
+//! Integration tests against a private PipeWire stack (no real devices are touched).
+//!
+//! Each test boots PipeWire + WirePlumber + pipewire-pulse in a temporary directory, creates a
+//! fake microphone that plays a 1 kHz tone, runs the real `micod-pipewire` binary and records
+//! the virtual microphone with `pw-record`, then analyses the audio.
+//!
+//! Skipped (with a message) when the PipeWire tools are not installed. Set `MICO_KEEP_STACK=1`
+//! to keep the temporary directory (logs, recordings) for debugging.
+
+#![cfg(feature = "pipewire")]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mico_ipc::{Client, ErrorCode, MuteTarget, Request, Response, RouteName, Switch, Target};
+use mico_testkit::signal::{glitches, peak, sine, tone_db};
+use mico_testkit::stack::wait_until;
+use mico_testkit::{AudioStack, StackKind, StackOptions};
+
+const MIC_HZ: f32 = 1000.0;
+const MIC_DB: f32 = -12.0;
+const CLIP_HZ: f32 = 3000.0;
+const CLIP_DB: f32 = -6.0;
+
+fn micod_bin() -> PathBuf {
+    if let Some(dir) = std::env::var_os("MICO_BIN_DIR") {
+        return Path::new(&dir).join("micod-pipewire");
+    }
+    PathBuf::from(env!("CARGO_BIN_EXE_micod-pipewire"))
+}
+
+fn stack_with(opts: StackOptions) -> Option<AudioStack> {
+    if std::env::var_os("MICO_SKIP_ITEST").is_some() || !AudioStack::available(opts.kind) {
+        eprintln!("PipeWire tools not available; skipping integration test");
+        return None;
+    }
+    Some(AudioStack::start(opts).expect("private PipeWire stack"))
+}
+
+fn stack() -> Option<AudioStack> {
+    stack_with(StackOptions::default())
+}
+
+fn config(extra: &str) -> String {
+    format!(
+        "config_version = 1\n[audio]\nmic = \"test_mic\"\nmonitor = \"none\"\n{extra}\n[mix]\nclips_to_mic_db = 0.0\nclips_to_monitor_db = 0.0\n[clips]\nnormalize = false\n"
+    )
+}
+
+fn connect(socket: &Path) -> Client {
+    let mut last = None;
+    for _ in 0..50 {
+        match Client::connect(socket, "itest") {
+            Ok(c) => return c,
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("cannot connect to micod: {last:?}");
+}
+
+fn mic_signal() -> Vec<f32> {
+    sine(MIC_HZ, MIC_DB, 48_000)
+}
+
+fn write_clip(dir: &Path, name: &str, freq: f32, dbfs: f32, secs: f32) -> PathBuf {
+    let p = dir.join(format!("{name}.wav"));
+    mico_testkit::wav::write_mono(&p, &sine(freq, dbfs, (48_000.0 * secs) as usize)).unwrap();
+    p
+}
+
+fn import(c: &mut Client, path: &Path, name: &str) {
+    c.set_timeout(Some(Duration::from_secs(30))).unwrap();
+    match c.request(Request::ImportClip {
+        path: path.display().to_string(),
+        name: Some(name.into()),
+    }) {
+        Ok(Response::Clip(info)) => assert!(info.loaded, "{info:?}"),
+        other => panic!("import failed: {other:?}"),
+    }
+}
+
+fn status(c: &mut Client) -> mico_ipc::Status {
+    match c.request(Request::Status).unwrap() {
+        Response::Status(s) => s,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Skips the first second (priming, limiter delay) and checks a clean mic tone on both channels.
+fn assert_clean_mic(rec: &[Vec<f32>], what: &str) {
+    assert_eq!(rec.len(), 2, "{what}: stereo recording");
+    for (c, ch) in rec.iter().enumerate() {
+        assert!(
+            ch.len() > 48_000 * 2,
+            "{what}: recording too short ({} frames)",
+            ch.len()
+        );
+        let body = &ch[48_000..ch.len() - 4800];
+        let level = tone_db(body, MIC_HZ);
+        assert!(
+            (level - MIC_DB).abs() < 0.5,
+            "{what}: channel {c} mic tone at {level:.2} dBFS"
+        );
+        let g = glitches(body, MIC_HZ, 0.01);
+        assert_eq!(g, 0, "{what}: channel {c} has {g} glitchy 10 ms windows");
+    }
+}
+
+fn passthrough_at(opts: StackOptions) {
+    let Some(stack) = stack_with(opts) else {
+        return;
+    };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(
+        stack.wait_node("mico_mic", Duration::from_secs(10)),
+        "virtual mic missing\n{}",
+        d.log()
+    );
+    let rec = stack.record("mico_mic", 3.5, false).unwrap();
+    assert_clean_mic(&rec, &format!("{opts:?}"));
+}
+
+#[test]
+fn mic_passes_through_cleanly_at_quantum_256() {
+    passthrough_at(StackOptions::default());
+}
+
+#[test]
+fn mic_passes_through_cleanly_at_quantum_64() {
+    passthrough_at(StackOptions {
+        quantum: 64,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn mic_passes_through_cleanly_at_quantum_1024() {
+    passthrough_at(StackOptions {
+        quantum: 1024,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn mic_passes_through_cleanly_at_quantum_2048() {
+    passthrough_at(StackOptions {
+        quantum: 2048,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn mic_passes_through_on_a_44k1_graph() {
+    passthrough_at(StackOptions {
+        rate: 44_100,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn works_without_the_pulseaudio_shim() {
+    passthrough_at(StackOptions {
+        kind: StackKind::PipeWire { pulse: false },
+        ..Default::default()
+    });
+}
+
+#[test]
+fn virtual_mic_looks_like_a_normal_microphone_to_pulse_apps() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    stack.set_default("audio.source", "test_mic").unwrap();
+    let _d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let out = stack.run("pactl", &["list", "sources"]).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let block = text
+        .split("\n\n")
+        .find(|b| b.contains("Name: mico_mic"))
+        .expect("mico_mic listed by pactl");
+    assert!(block.contains("Description: Mico Mic"), "{block}");
+    // Chromium refuses monitor sources: ours must not be one.
+    assert!(block.contains("Monitor of Sink: n/a"), "{block}");
+    // Starting Mico must not steal the default input.
+    assert!(wait_until(Duration::from_secs(2), || stack
+        .default_node("audio.source")
+        .as_deref()
+        == Some("test_mic")));
+}
+
+#[test]
+fn clips_play_into_the_virtual_mic() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 1.0);
+    import(&mut c, &clip, "beep");
+    let rec = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(matches!(
+        c.request(Request::Play {
+            clip: "beep".into(),
+            gain_db: None,
+            route: None
+        })
+        .unwrap(),
+        Response::Ok
+    ));
+    std::thread::sleep(Duration::from_millis(1600));
+    let audio = rec.finish().unwrap();
+    let l = &audio[0];
+    let (start, end) = mico_testkit::signal::tone_span(l, CLIP_HZ, -30.0)
+        .expect("clip audible in the virtual mic");
+    let dur = (end - start) as f32 / 48_000.0;
+    assert!((dur - 1.0).abs() < 0.05, "clip lasted {dur:.3} s");
+    let mid = &l[start + 4800..end - 4800];
+    let level = tone_db(mid, CLIP_HZ);
+    assert!((level - CLIP_DB).abs() < 0.5, "clip at {level:.2} dBFS");
+    // the voice keeps going underneath
+    assert!((tone_db(mid, MIC_HZ) - MIC_DB).abs() < 0.5);
+}
+
+#[test]
+fn unknown_clip_is_reported() {
+    let Some(stack) = stack() else { return };
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    let e = c
+        .request(Request::Play {
+            clip: "nope".into(),
+            gain_db: None,
+            route: None,
+        })
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::ClipNotFound));
+}
+
+#[test]
+fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    stack.null_sink("test_phones").unwrap();
+    let d = stack
+        .spawn_micod(
+            &micod_bin(),
+            &config("").replace("monitor = \"none\"", "monitor = \"test_phones\""),
+        )
+        .unwrap();
+    let mut c = connect(&d.socket);
+    let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 1.5);
+    import(&mut c, &clip, "beep");
+    assert!(
+        stack.wait_node("mico_monitor", Duration::from_secs(5)),
+        "monitor stream missing\n{}",
+        d.log()
+    );
+
+    let mic_rec = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    c.request(Request::Play {
+        clip: "beep".into(),
+        gain_db: None,
+        route: Some(RouteName::Monitor),
+    })
+    .unwrap();
+    let phones_audio = stack.record("test_phones", 1.5, true).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mic_audio = mic_rec.finish().unwrap();
+
+    let heard = &phones_audio[0][4800..];
+    assert!(
+        tone_db(heard, CLIP_HZ) > CLIP_DB - 6.0,
+        "clip not heard in monitor: {:.1}",
+        tone_db(heard, CLIP_HZ)
+    );
+    assert!(
+        tone_db(heard, MIC_HZ) < -60.0,
+        "own voice leaked into the monitor"
+    );
+    assert!(
+        tone_db(&mic_audio[0], CLIP_HZ) < -60.0,
+        "monitor-only clip leaked into the call"
+    );
+}
+
+#[test]
+fn limiter_keeps_the_virtual_mic_below_minus_one_dbfs() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    // mic at -12 dBFS + 18 dB = +6 dBFS before the limiter
+    c.request(Request::SetLevel {
+        target: Target::Mic,
+        db: 18.0,
+    })
+    .unwrap();
+    let rec = stack.record("mico_mic", 2.5, false).unwrap();
+    let body = &rec[0][48_000..];
+    let p = mico_testkit::signal::db(peak(body));
+    assert!(p <= -1.0 + 0.05, "peak {p:.2} dBFS");
+    assert!(p > -3.0, "limiter is far too aggressive: {p:.2} dBFS");
+}
+
+#[test]
+fn mute_silences_the_voice_but_not_clips() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    c.request(Request::SetMute {
+        target: MuteTarget::Mic,
+        state: Switch::On,
+    })
+    .unwrap();
+    assert!(status(&mut c).mic_muted);
+    let rec = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(tone_db(&rec[0][24_000..], MIC_HZ) < -80.0);
+    c.request(Request::SetMute {
+        target: MuteTarget::Mic,
+        state: Switch::Toggle,
+    })
+    .unwrap();
+    assert!(!status(&mut c).mic_muted);
+}
+
+#[test]
+fn default_mic_never_resolves_to_the_virtual_mic() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod(
+            &micod_bin(),
+            &config("").replace("mic = \"test_mic\"", "mic = \"default\""),
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    // a user (or another app) makes the virtual mic the default input
+    stack.set_default("audio.source", "mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let mut c = connect(&d.socket);
+    let s = status(&mut c);
+    assert_eq!(
+        s.mic.as_ref().map(|m| m.name.as_str()),
+        Some("test_mic"),
+        "{s:?}"
+    );
+    let rec = stack.record("mico_mic", 3.0, false).unwrap();
+    assert_clean_mic(&rec, "default = mico_mic");
+}
+
+#[test]
+fn unplugging_the_mic_keeps_the_virtual_mic_and_replugging_restores_it() {
+    let Some(stack) = stack() else { return };
+    let mut mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod(&micod_bin(), &config("mic_open = \"always\""))
+        .unwrap();
+    let mut c = connect(&d.socket);
+    let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 1.0);
+    import(&mut c, &clip, "beep");
+    assert!(stack.wait_node("mico_capture", Duration::from_secs(5)));
+
+    mic.unplug();
+    assert!(
+        wait_until(Duration::from_secs(3), || status(&mut c).mic.is_none()),
+        "mic still reported"
+    );
+    assert!(
+        status(&mut c)
+            .warnings
+            .iter()
+            .any(|w| w.contains("test_mic")),
+        "no warning about the missing mic"
+    );
+    assert!(
+        stack.has_node("mico_mic"),
+        "virtual mic must survive the unplug"
+    );
+    // clips still work
+    let rec = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    c.request(Request::Play {
+        clip: "beep".into(),
+        gain_db: None,
+        route: None,
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1300));
+    let a = rec.finish().unwrap();
+    assert!(
+        tone_db(&a[0], CLIP_HZ) > -20.0,
+        "clip not heard while the mic is unplugged"
+    );
+
+    mic.plug(&stack).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || status(&mut c).mic.is_some()),
+        "mic not restored"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let rec = stack.record("mico_mic", 3.0, false).unwrap();
+    assert_clean_mic(&rec, "after replug");
+}
+
+#[test]
+fn mic_is_opened_only_while_an_app_records_the_virtual_mic() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        !stack.has_node("mico_capture"),
+        "mic opened without consumers\n{}",
+        d.log()
+    );
+    let rec = stack.start_recording("mico_mic").unwrap();
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(5)),
+        "mic not opened for a consumer"
+    );
+    let mut c = connect(&d.socket);
+    assert!(wait_until(Duration::from_secs(3), || status(&mut c)
+        .consumers
+        == 1));
+    let _ = rec.finish();
+    assert!(
+        stack.wait_no_node("mico_capture", Duration::from_secs(5)),
+        "mic left open"
+    );
+}
+
+#[test]
+fn virtual_mic_survives_a_sound_server_restart() {
+    let Some(mut stack) = stack() else { return };
+    let mut mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    mic.unplug();
+    stack.restart_servers().unwrap();
+    mic.plug(&stack).unwrap();
+    assert!(
+        stack.wait_node("mico_mic", Duration::from_secs(15)),
+        "virtual mic not recreated\n{}",
+        d.log()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let rec = stack.record("mico_mic", 3.0, false).unwrap();
+    assert_clean_mic(&rec, "after server restart");
+}
+
+#[test]
+fn only_one_daemon_runs_at_a_time() {
+    let Some(stack) = stack() else { return };
+    let _first = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let out = stack.cmd(micod_bin()).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(mico_daemon::exit::ALREADY_RUNNING),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stack.has_node("mico_mic"));
+}
+
+#[test]
+fn stopping_or_killing_the_daemon_removes_the_virtual_mic() {
+    let Some(stack) = stack() else { return };
+    let mut d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    d.stop();
+    assert!(stack.wait_no_node("mico_mic", Duration::from_secs(5)));
+    assert!(!d.socket.exists(), "socket left behind after a clean stop");
+    let mut d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    d.kill9();
+    assert!(
+        stack.wait_no_node("mico_mic", Duration::from_secs(5)),
+        "PipeWire did not clean up after a crash"
+    );
+    // and a new daemon starts fine over the stale socket
+    let _d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+}
+
+#[test]
+fn settings_persist_across_restarts() {
+    let Some(stack) = stack() else { return };
+    let mut d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 0.5);
+    import(&mut c, &clip, "beep");
+    c.request(Request::SetLevel {
+        target: Target::Master,
+        db: -4.5,
+    })
+    .unwrap();
+    drop(c);
+    d.stop();
+    // restart without overwriting the config file this time
+    let cfg = std::fs::read_to_string(stack.dir().join("config/mico/config.toml")).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &cfg).unwrap();
+    let mut c = connect(&d.socket);
+    let s = status(&mut c);
+    assert_eq!(s.level(Target::Master), -4.5);
+    match c.request(Request::ListClips).unwrap() {
+        Response::Clips { clips } => {
+            assert_eq!(clips.len(), 1);
+            assert!(wait_until(Duration::from_secs(5), || matches!(
+                c.request(Request::ListClips),
+                Ok(Response::Clips { ref clips }) if clips[0].loaded
+            )));
+        }
+        other => panic!("{other:?}"),
+    }
+}

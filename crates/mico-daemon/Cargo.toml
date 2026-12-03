@@ -12,7 +12,7 @@ authors.workspace = true
 default = ["pipewire"]
 pipewire = ["dep:mico-backend-pipewire"]
 # Abort on any allocation inside the real-time callbacks (used by integration tests).
-rt-check = ["mico-core/rt-check", "dep:assert_no_alloc"]
+rt-check = ["mico-core/rt-check", "mico-backend-pipewire?/rt-check", "dep:assert_no_alloc"]
 
 [dependencies]
 mico-core.workspace = true
@@ -30,6 +30,7 @@ ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+mico-testkit.workspace = true
 
 [[bin]]
 name = "micod"

@@ -19,6 +19,19 @@ pub const APP_NAME: &str = "Mico the Micophone";
 pub const CAPTURE_NODE: &str = "mico_capture";
 pub const MONITOR_NODE: &str = "mico_monitor";
 
+/// Runs a real-time callback body; with the `rt-check` feature any allocation aborts.
+#[inline(always)]
+fn rt<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "rt-check")]
+    {
+        assert_no_alloc::assert_no_alloc(f)
+    }
+    #[cfg(not(feature = "rt-check"))]
+    {
+        f()
+    }
+}
+
 /// Frames handled per stack chunk when a buffer is not f32-aligned.
 const FALLBACK_CHUNK: usize = 256;
 
@@ -94,44 +107,46 @@ pub fn create_source(
     let listener = stream
         .add_local_listener_with_user_data(tick)
         .process(move |s, tick| {
-            let Some(mut buf) = s.dequeue_buffer() else {
-                return;
-            };
-            let requested = buf.requested() as usize;
-            let Some(d) = buf.datas_mut().first_mut() else {
-                return;
-            };
-            const STRIDE: usize = 2 * 4;
-            let n = match d.data() {
-                Some(bytes) => {
-                    let max = bytes.len() / STRIDE;
-                    let n = if requested > 0 {
-                        requested.min(max)
-                    } else {
-                        fallback_frames.min(max)
-                    };
-                    let bytes = &mut bytes[..n * STRIDE];
-                    match bytemuck::try_cast_slice_mut::<u8, f32>(bytes) {
-                        Ok(out) => tick.process_interleaved(out, n),
-                        Err(_) => {
-                            let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
-                            for chunk in bytes.chunks_mut(FALLBACK_CHUNK * STRIDE) {
-                                let frames = chunk.len() / STRIDE;
-                                tick.process_interleaved(&mut tmp[..frames * 2], frames);
-                                for (b, v) in chunk.chunks_exact_mut(4).zip(&tmp) {
-                                    b.copy_from_slice(&v.to_le_bytes());
+            rt(|| {
+                let Some(mut buf) = s.dequeue_buffer() else {
+                    return;
+                };
+                let requested = buf.requested() as usize;
+                let Some(d) = buf.datas_mut().first_mut() else {
+                    return;
+                };
+                const STRIDE: usize = 2 * 4;
+                let n = match d.data() {
+                    Some(bytes) => {
+                        let max = bytes.len() / STRIDE;
+                        let n = if requested > 0 {
+                            requested.min(max)
+                        } else {
+                            fallback_frames.min(max)
+                        };
+                        let bytes = &mut bytes[..n * STRIDE];
+                        match bytemuck::try_cast_slice_mut::<u8, f32>(bytes) {
+                            Ok(out) => tick.process_interleaved(out, n),
+                            Err(_) => {
+                                let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
+                                for chunk in bytes.chunks_mut(FALLBACK_CHUNK * STRIDE) {
+                                    let frames = chunk.len() / STRIDE;
+                                    tick.process_interleaved(&mut tmp[..frames * 2], frames);
+                                    for (b, v) in chunk.chunks_exact_mut(4).zip(&tmp) {
+                                        b.copy_from_slice(&v.to_le_bytes());
+                                    }
                                 }
                             }
                         }
+                        n
                     }
-                    n
-                }
-                None => 0,
-            };
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = STRIDE as i32;
-            *chunk.size_mut() = (n * STRIDE) as u32;
+                    None => 0,
+                };
+                let chunk = d.chunk_mut();
+                *chunk.offset_mut() = 0;
+                *chunk.stride_mut() = STRIDE as i32;
+                *chunk.size_mut() = (n * STRIDE) as u32;
+            })
         })
         .state_changed(move |s, _tick, _old, new| {
             if let Some(g) = graph.upgrade() {
@@ -177,30 +192,32 @@ pub fn create_capture(
     let listener = stream
         .add_local_listener_with_user_data(side)
         .process(move |s, side| {
-            let Some(mut buf) = s.dequeue_buffer() else {
-                return;
-            };
-            let Some(d) = buf.datas_mut().first_mut() else {
-                return;
-            };
-            let off = d.chunk().offset() as usize;
-            let size = d.chunk().size() as usize;
-            let Some(bytes) = d.data() else { return };
-            let end = (off + size).min(bytes.len());
-            let bytes = &bytes[off.min(end)..end];
-            match bytemuck::try_cast_slice::<u8, f32>(bytes) {
-                Ok(samples) => side.push_interleaved(samples, channels),
-                Err(_) => {
-                    let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
-                    for chunk in bytes.chunks(FALLBACK_CHUNK * 2 * 4) {
-                        let n = chunk.len() / 4 / channels * channels;
-                        for (v, b) in tmp.iter_mut().zip(chunk.chunks_exact(4)).take(n) {
-                            *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            rt(|| {
+                let Some(mut buf) = s.dequeue_buffer() else {
+                    return;
+                };
+                let Some(d) = buf.datas_mut().first_mut() else {
+                    return;
+                };
+                let off = d.chunk().offset() as usize;
+                let size = d.chunk().size() as usize;
+                let Some(bytes) = d.data() else { return };
+                let end = (off + size).min(bytes.len());
+                let bytes = &bytes[off.min(end)..end];
+                match bytemuck::try_cast_slice::<u8, f32>(bytes) {
+                    Ok(samples) => side.push_interleaved(samples, channels),
+                    Err(_) => {
+                        let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
+                        for chunk in bytes.chunks(FALLBACK_CHUNK * 2 * 4) {
+                            let n = chunk.len() / 4 / channels * channels;
+                            for (v, b) in tmp.iter_mut().zip(chunk.chunks_exact(4)).take(n) {
+                                *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                            }
+                            side.push_interleaved(&tmp[..n], channels);
                         }
-                        side.push_interleaved(&tmp[..n], channels);
                     }
                 }
-            }
+            })
         })
         .register()?;
     connect(&stream, spa::utils::Direction::Input, channels as u32)?;
@@ -235,46 +252,48 @@ pub fn create_monitor(
     let listener = stream
         .add_local_listener_with_user_data(side)
         .process(move |s, side| {
-            let Some(mut buf) = s.dequeue_buffer() else {
-                return;
-            };
-            let requested = buf.requested() as usize;
-            let Some(d) = buf.datas_mut().first_mut() else {
-                return;
-            };
-            const STRIDE: usize = 2 * 4;
-            let n = match d.data() {
-                Some(bytes) => {
-                    let max = bytes.len() / STRIDE;
-                    let n = if requested > 0 {
-                        requested.min(max)
-                    } else {
-                        fallback_frames.min(max)
-                    };
-                    let bytes = &mut bytes[..n * STRIDE];
-                    match bytemuck::try_cast_slice_mut::<u8, f32>(bytes) {
-                        Ok(out) => {
-                            side.pull_interleaved(out);
-                        }
-                        Err(_) => {
-                            let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
-                            for chunk in bytes.chunks_mut(FALLBACK_CHUNK * STRIDE) {
-                                let samples = chunk.len() / 4;
-                                side.pull_interleaved(&mut tmp[..samples]);
-                                for (b, v) in chunk.chunks_exact_mut(4).zip(&tmp) {
-                                    b.copy_from_slice(&v.to_le_bytes());
+            rt(|| {
+                let Some(mut buf) = s.dequeue_buffer() else {
+                    return;
+                };
+                let requested = buf.requested() as usize;
+                let Some(d) = buf.datas_mut().first_mut() else {
+                    return;
+                };
+                const STRIDE: usize = 2 * 4;
+                let n = match d.data() {
+                    Some(bytes) => {
+                        let max = bytes.len() / STRIDE;
+                        let n = if requested > 0 {
+                            requested.min(max)
+                        } else {
+                            fallback_frames.min(max)
+                        };
+                        let bytes = &mut bytes[..n * STRIDE];
+                        match bytemuck::try_cast_slice_mut::<u8, f32>(bytes) {
+                            Ok(out) => {
+                                side.pull_interleaved(out);
+                            }
+                            Err(_) => {
+                                let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
+                                for chunk in bytes.chunks_mut(FALLBACK_CHUNK * STRIDE) {
+                                    let samples = chunk.len() / 4;
+                                    side.pull_interleaved(&mut tmp[..samples]);
+                                    for (b, v) in chunk.chunks_exact_mut(4).zip(&tmp) {
+                                        b.copy_from_slice(&v.to_le_bytes());
+                                    }
                                 }
                             }
                         }
+                        n
                     }
-                    n
-                }
-                None => 0,
-            };
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = STRIDE as i32;
-            *chunk.size_mut() = (n * STRIDE) as u32;
+                    None => 0,
+                };
+                let chunk = d.chunk_mut();
+                *chunk.offset_mut() = 0;
+                *chunk.stride_mut() = STRIDE as i32;
+                *chunk.size_mut() = (n * STRIDE) as u32;
+            })
         })
         .register()?;
     connect(&stream, spa::utils::Direction::Output, 2)?;

@@ -680,6 +680,7 @@ dependencies = [
 name = "mico-backend-pipewire"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
  "bytemuck",
  "mico-backend",
  "mico-core",
@@ -755,6 +756,7 @@ dependencies = [
  "mico-config",
  "mico-core",
  "mico-ipc",
+ "mico-testkit",
  "serde_json",
  "tempfile",
  "tracing",
@@ -772,6 +774,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "mico-testkit"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "libc",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
