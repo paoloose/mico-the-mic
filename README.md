@@ -1,0 +1,181 @@
+# Mico the Micophone
+
+A virtual microphone for Linux that mixes **your real mic** with **soundboard clips**.
+Pick **"Mico Mic"** as your microphone in Google Meet, Discord, Zoom, OBS or any other app.
+The people on the call hear your voice plus any clip you trigger, and you can hear the clips in
+your own headphones too.
+
+```
+ your mic ──┐
+            ├──► Mico Mic ──► Meet / Discord / Zoom / OBS
+ clips ─────┤
+            └──► your headphones (clips only, optional)
+```
+
+> **Status: early development (v0.1 in progress).** It works today on PipeWire, which is the
+> default on most distributions since 2022. See [What works](#what-works) below.
+
+## Quick start
+
+```sh
+# 1. build (see "Building" for dependencies)
+cargo build --release
+
+# 2. start the window (it starts the daemon for you)
+target/release/mico-gui
+
+# or use the command line
+target/release/mico import ~/Sounds/airhorn.mp3
+target/release/mico play airhorn
+```
+
+Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
+microphone.
+
+## Using it
+
+### The window (`mico-gui`)
+
+- **Your microphone**: choose which real mic to use, mute it, set its volume.
+- **Soundboard**: click a pad to play it. Right-click a pad to rename it, change its volume,
+  set where it plays (call, headphones or both), or remove it. Add clips with **Add clips…** or
+  by dragging WAV / MP3 / OGG / FLAC files onto the window.
+- **Clip volume**: how loud clips are in the call and in your headphones. Untick
+  *Hear clips in my headphones* if you don't want to hear them yourself.
+- **What the call hears**: a meter of the final Mico Mic output.
+
+Closing the window does not stop Mico Mic. The daemon keeps running, so shortcuts keep working
+and your call isn't interrupted.
+
+### The command line (`mico`)
+
+```sh
+mico import file1.mp3 file2.wav      # add clips (copied into the library)
+mico list                            # list clips
+mico play airhorn                    # play by name, id or unique prefix ("air")
+mico stop                            # stop all clips (or: mico stop airhorn)
+mico mute mic                        # toggle mic mute (also: on / off; clips; monitor)
+mico level clips -6                  # clip volume in the call, in dB
+mico level                           # show all levels
+mico devices                         # list microphones and outputs
+mico mic <device-name>               # choose the real mic ("default" or "none" also work)
+mico monitor <device-name>           # where you hear clips
+mico set airhorn --gain -3 --route mic --retrigger toggle
+mico status                          # what's going on
+mico doctor                          # diagnose problems
+mico daemon start|stop|restart
+```
+
+Add `--json` to any command for machine-readable output.
+
+### Keyboard shortcuts
+
+Global shortcuts inside Mico are not implemented yet. Until then, bind keys in your desktop's
+keyboard settings (GNOME, KDE, Hyprland, sway…) to commands like:
+
+```sh
+mico play airhorn
+mico stop
+mico mute mic
+```
+
+`mico` starts the daemon if needed and returns in a few milliseconds.
+
+## Tips
+
+- **Use wired headphones for monitoring.** Bluetooth adds about 150–250 ms of delay, so you
+  hear clips later than the call does. Mico shows a warning when the monitor is Bluetooth.
+- **Discord**: if clips sound choppy or get cut, set *Noise Suppression* (Krisp) to *Standard*
+  or off; it treats sound effects as noise.
+- **OBS**: capture *either* desktop audio *or* Mico Mic. Capturing both records clips twice.
+- Mico never becomes your system default microphone on its own, and it only opens your real
+  mic while some app is actually recording Mico Mic.
+
+## What works
+
+| | |
+|---|---|
+| PipeWire backend (virtual mic, mic capture, headphone monitor) | ✅ |
+| Soundboard: import, play, stop, per-clip volume / route / retrigger | ✅ |
+| Loudness normalisation of clips, output limiter (no clipping) | ✅ |
+| Survives mic unplug/replug and PipeWire restarts | ✅ |
+| CLI (`mico`) and window (`mico-gui`) | ✅ |
+| Verified in Chrome via automated test (raw, Meet-style processing, WebRTC) | ✅ |
+| PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
+| Global shortcuts inside the app | ⏳ planned |
+| Packages (.deb, .rpm, AppImage, AUR) | ⏳ planned |
+| Effects (noise removal, voice changer…) | ⏳ later; the engine is ready for them |
+
+## Building
+
+You need Rust (the exact version is pinned in `rust-toolchain.toml` and installed automatically
+by rustup), plus the PipeWire development files:
+
+```sh
+# Debian / Ubuntu
+sudo apt install libpipewire-0.3-dev libclang-dev pkg-config
+# Fedora
+sudo dnf install pipewire-devel clang-devel pkgconf-pkg-config
+# Arch
+sudo pacman -S pipewire clang pkgconf
+```
+
+```sh
+cargo build --release
+```
+
+Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod` and `micod-pipewire`. Keep
+them in the same directory: `micod` looks for `micod-pipewire` next to itself.
+
+**No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
+into `target/devroot` and sets up the environment, so `cargo build` works without installing
+anything system-wide.
+
+## Testing
+
+```sh
+cargo test --workspace
+```
+
+This runs:
+
+- **engine tests**: unit tests, property tests (block-size invariance, limiter ceiling) and
+  golden-audio scenarios (`MICO_BLESS=1` regenerates them);
+- **integration tests** (`crates/mico-daemon/tests/pipewire.rs`): each test boots a *private*
+  PipeWire in a temporary directory with no real devices, plays a test tone through a fake
+  microphone, runs the real daemon and analyses what Mico Mic outputs. Your real audio session
+  is never touched;
+- **browser test** (`crates/mico-daemon/tests/browser.rs`): a real Chrome captures Mico Mic as
+  Meet would. It needs Node.js and `npm install` in `e2e/browser`, and is skipped otherwise.
+
+`cargo test --features mico-daemon/rt-check` additionally aborts if any audio callback
+allocates memory.
+
+## How it works
+
+`micod` (the daemon) creates the **Mico Mic** source in PipeWire. Its audio callback runs the
+mixing engine: it takes your mic, adds the clips, applies the levels and a safety limiter, and
+writes the result. A second output plays the clips to your headphones. The window and the CLI
+are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/mico/micod.sock`).
+
+| Crate | What it is |
+|---|---|
+| `mico-core` | real-time mixing engine (no I/O): voices, gains, limiter, effect slots |
+| `mico-clip` | decoding, resampling to 48 kHz, loudness measurement |
+| `mico-backend`, `mico-backend-pipewire` | sound-server integration |
+| `mico-daemon` | `micod`: state, clip library, socket server |
+| `mico-ipc` | the socket protocol (JSON lines) |
+| `mico-config` | settings and clip library files |
+| `mico-cli`, `mico-gui` | `mico` and `mico-gui` |
+| `mico-testkit` | private sound servers and signal analysis for tests |
+
+Files:
+
+- settings: `~/.config/mico/config.toml`
+- clip library: `~/.local/share/mico/library.toml`, with the clips in
+  `~/.local/share/mico/clips/`
+- decoded-audio cache: `~/.cache/mico/` (safe to delete)
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
