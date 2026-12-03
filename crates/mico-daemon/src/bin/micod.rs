@@ -1,0 +1,141 @@
+//! `micod` launcher: detects the sound server and replaces itself with the matching daemon
+//! variant (`micod-pipewire` or `micod-pulse`). It links no audio library, so it runs even
+//! where one of them is missing.
+
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+
+use mico_backend::BackendKind;
+use mico_backend::detect::{decide, probe_system};
+use mico_daemon::exit;
+
+const USAGE: &str = "\
+micod — Mico the Micophone audio daemon
+
+USAGE: micod [--backend auto|pipewire|pulse] [--print-backend] [--cleanup-stale] [--version]
+
+  --backend X       use a specific sound-server backend (default: auto, or $MICO_BACKEND)
+  --print-backend   print which backend would be used and why, then exit
+  --cleanup-stale   remove leftovers of a crashed daemon (PulseAudio modules), then exit
+  --version         print the version
+";
+
+fn parse_backend(s: &str) -> Result<Option<BackendKind>, String> {
+    match s {
+        "auto" | "" => Ok(None),
+        "pipewire" | "pw" => Ok(Some(BackendKind::PipeWire)),
+        "pulse" | "pulseaudio" => Ok(Some(BackendKind::Pulse)),
+        o => Err(format!(
+            "unknown backend '{o}' (use auto, pipewire or pulse)"
+        )),
+    }
+}
+
+/// Where variant executables are looked for, in order.
+fn search_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(d) = std::env::var_os("MICO_LIBEXEC") {
+        v.push(PathBuf::from(d));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        v.push(dir.to_path_buf());
+        v.push(dir.join("../libexec/mico"));
+        v.push(dir.join("../lib/mico"));
+    }
+    v.push("/usr/libexec/mico".into());
+    v.push("/usr/lib/mico".into());
+    v
+}
+
+fn find_variant(name: &str) -> Option<PathBuf> {
+    search_dirs()
+        .into_iter()
+        .map(|d| d.join(name))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut forced = std::env::var("MICO_BACKEND").ok();
+    let mut print_only = false;
+    let mut cleanup = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--backend" => forced = args.next(),
+            s if s.starts_with("--backend=") => forced = Some(s["--backend=".len()..].to_string()),
+            "--print-backend" => print_only = true,
+            "--cleanup-stale" => cleanup = true,
+            "--version" | "-V" => {
+                println!("micod {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return;
+            }
+            other => {
+                eprintln!("micod: unknown argument '{other}'\n\n{USAGE}");
+                std::process::exit(exit::USAGE);
+            }
+        }
+    }
+    let forced = match parse_backend(forced.as_deref().unwrap_or("auto")) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("micod: {e}");
+            std::process::exit(exit::USAGE);
+        }
+    };
+
+    let probe = probe_system(forced);
+    let decision = match decide(&probe) {
+        Ok(d) => d,
+        Err(why) => {
+            if cleanup {
+                return; // nothing to clean without a server
+            }
+            eprintln!("micod: no usable sound server: {why}");
+            std::process::exit(exit::NO_BACKEND);
+        }
+    };
+    if print_only {
+        println!("{} ({})", decision.backend, decision.reason);
+        return;
+    }
+    if cleanup && decision.backend == BackendKind::PipeWire {
+        // PipeWire removes a client's objects when it exits; nothing can be left behind.
+        return;
+    }
+
+    let name = match decision.backend {
+        BackendKind::PipeWire => "micod-pipewire",
+        BackendKind::Pulse => "micod-pulse",
+    };
+    let Some(path) = find_variant(name) else {
+        eprintln!(
+            "micod: {} backend selected ({}) but {name} is not installed (searched: {})",
+            decision.backend,
+            decision.reason,
+            search_dirs()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        std::process::exit(exit::NO_BACKEND);
+    };
+    let mut cmd = std::process::Command::new(&path);
+    if cleanup {
+        cmd.arg("--cleanup-stale");
+    }
+    let err = cmd.env("MICO_BACKEND_REASON", &decision.reason).exec();
+    eprintln!("micod: cannot start {}: {err}", path.display());
+    std::process::exit(exit::FAILURE);
+}

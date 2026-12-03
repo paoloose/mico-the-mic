@@ -1,0 +1,23 @@
+[package]
+name = "mico-cli"
+description = "mico: command-line control of Mico the Micophone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "mico"
+path = "src/main.rs"
+
+[dependencies]
+mico-ipc.workspace = true
+mico-config.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

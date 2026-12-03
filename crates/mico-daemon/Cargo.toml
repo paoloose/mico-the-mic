@@ -1,0 +1,44 @@
+[package]
+name = "mico-daemon"
+description = "micod: the Mico the Micophone audio daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["pipewire"]
+pipewire = ["dep:mico-backend-pipewire"]
+# Abort on any allocation inside the real-time callbacks (used by integration tests).
+rt-check = ["mico-core/rt-check", "dep:assert_no_alloc"]
+
+[dependencies]
+mico-core.workspace = true
+mico-clip.workspace = true
+mico-config.workspace = true
+mico-ipc.workspace = true
+mico-backend.workspace = true
+mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
+assert_no_alloc = { workspace = true, optional = true }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+libc.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "micod"
+path = "src/bin/micod.rs"
+
+[[bin]]
+name = "micod-pipewire"
+path = "src/bin/micod-pipewire.rs"
+required-features = ["pipewire"]
+
+[lints]
+workspace = true
