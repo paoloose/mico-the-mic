@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 40689a5d8cc14d48f7e5267f44e9912cc3e33b7d9a14d4de1cd953377fc077ac # shrinks to from = 3.8786042, to = 3.667293, frames = 1655
+cc 52058af4dae0c0c2b2b9c74e04620c824e50d200e8bd0d4aa552f5ac1c7ce547 # shrinks to (frames, amp, events, cuts) = (4186, 0.16028062, [(0, Insert { chain: 1, slot: 2, kind: 1, db: 0.0 }), (0, Insert { chain: 1, slot: 2, kind: 1, db: -3.0147154 })], {1})
+cc 5e4919eb41bdbe34f516d0b1cb830cdb3423aa26aff58bd9699aaab23b571653 # shrinks to (frames, amp, events, cuts) = (10744, 0.82455736, [(469, Insert { chain: 1, slot: 0, kind: 1, db: -1.1812427 }), (470, Bypass { chain: 1, slot: 0, bypass: true }), (1421, Bypass { chain: 1, slot: 0, bypass: false })], {950})

@@ -1,0 +1,72 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/paoloose/mico-the-micophone"
+homepage = "https://github.com/paoloose/mico-the-micophone"
+authors = ["Paolo Flores"]
+
+[workspace.dependencies]
+# internal
+mico-core = { path = "crates/mico-core" }
+mico-clip = { path = "crates/mico-clip" }
+mico-config = { path = "crates/mico-config" }
+mico-ipc = { path = "crates/mico-ipc" }
+mico-backend = { path = "crates/mico-backend" }
+mico-testkit = { path = "crates/mico-testkit" }
+
+# audio / dsp
+rtrb = "0.4.1"
+rubato = "5.1.0"
+symphonia = { version = "0.6.1", default-features = false }
+ebur128 = "0.1.11"
+hound = "3.5.1"
+assert_no_alloc = "1.1.2"
+
+# general
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+clap = { version = "4.6.10", features = ["derive"] }
+ulid = { version = "3.0.0", features = ["serde"] }
+blake3 = "1.8.9"
+libc = "0.2"
+
+# tests
+proptest = "1.12.0"
+insta = { version = "1.49.0", features = ["json", "toml"] }
+approx = "0.7.0"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "allow"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+# DSP code is unbearably slow unoptimised; keep tests fast.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1
