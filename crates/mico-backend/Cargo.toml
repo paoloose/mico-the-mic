@@ -1,0 +1,25 @@
+[package]
+name = "mico-backend"
+description = "Audio backend abstraction and shared real-time glue for Mico the Micophone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+rt-check = ["mico-core/rt-check"]
+
+[dependencies]
+mico-core.workspace = true
+rtrb.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "mico-backend-pipewire"
+description = "Native PipeWire backend of Mico the Micophone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+rt-check = ["mico-backend/rt-check"]
+
+[dependencies]
+# v0_3_49: `pw_buffer.requested`; older servers are served by the PulseAudio backend.
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+mico-core.workspace = true
+mico-backend.workspace = true
+bytemuck = "1"
+tracing.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
